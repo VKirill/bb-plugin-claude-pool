@@ -1,0 +1,62 @@
+{
+  "name": "bb-plugin-claude-pool",
+  "version": "0.1.0",
+  "description": "Round-robin multi-account pool for BB's built-in Claude Code provider: isolated per-account CLAUDE_CONFIG_DIR slots, shared history/skills/MCP, live Anthropic quotas, and automatic rate-limit failover.",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "claude",
+    "claude-code",
+    "account-pool",
+    "multi-account",
+    "round-robin",
+    "quota",
+    "failover"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.46",
+    "bbPluginSdk": ">=0.6.49"
+  },
+  "bb": {
+    "name": "Claude Code Account Pool",
+    "description": "Spread your BB Claude Code chats across multiple Claude accounts in turn (round-robin) without replacing the built-in Claude Code provider. Each new chat takes the next healthy account and stays pinned to it, sharing skills, settings, MCP servers and conversation history so a chat that hits a limit continues seamlessly on another account. Settings show live 5-hour and weekly quotas for every account, and extra accounts sign in directly via Claude's own sign-in link.",
+    "branding": {
+      "icon": "./icons/claude-pool.svg"
+    },
+    "server": "./server.ts",
+    "host": "./host.ts",
+    "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "secondaryCategories": [
+      "token-usage-and-limits"
+    ]
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VKirill/bb-plugin-claude-pool.git"
+  },
+  "author": "Kirill Vechkasov",
+  "homepage": "https://github.com/VKirill/bb-plugin-claude-pool#readme",
+  "bugs": {
+    "url": "https://github.com/VKirill/bb-plugin-claude-pool/issues"
+  }
+}
