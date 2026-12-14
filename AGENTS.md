@@ -8,7 +8,7 @@ BB plugin that adds per-thread round-robin multi-account pooling, live Anthropic
 
 - `server.ts` — thin BB server entry (`experimental_contributeEnv`, `turn.failed` auto-failover, RPC handlers, `bb claude-pool` CLI).
 - `host.ts` — thin BB host worker entry (`experimental_defineHostEntry`).
-- `app.tsx` + `i18n.ts` — Settings UI (EN/RU) + `experimental_threadHeaderAction` badge on `claude-code` threads.
+- `app.tsx` + `i18n.ts` — Settings UI (EN/RU) only; no account controls in chats.
 - `contract.ts` — Zod RPC & host RPC contracts.
 - `src/modules/pool/`:
   - `models/pool-types.ts` — pure domain types, round-robin selection, Anthropic usage parser, Keychain service hash, error classification (zero I/O).

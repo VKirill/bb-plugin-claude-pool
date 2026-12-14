@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-claude-pool",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Round-robin multi-account pool for BB's built-in Claude Code provider: isolated per-account CLAUDE_CONFIG_DIR slots, shared history/skills/MCP, live Anthropic quotas, and automatic rate-limit failover.",
   "keywords": [
     "bb",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { definePluginApp, useRpc } from "@get-bb/plugin-sdk/app";
-import type { ClaudeAccountView, HostEntry, ThreadAccountInfo } from "./contract";
+import type { ClaudeAccountView, HostEntry } from "./contract";
 import { detectLocale, t, useLocale } from "./i18n";
 import type { rpcContract } from "./server";
 
@@ -473,154 +473,11 @@ function ClaudePoolSettings() {
   );
 }
 
-const threadInfoStore = new Map<string, ThreadAccountInfo | null>();
-const threadInfoListeners = new Set<() => void>();
-
-function notifyThreadInfoListeners(): void {
-  for (const listener of threadInfoListeners) listener();
-}
-
-function useThreadPoolAccount(threadId: string) {
-  const rpc = useRpc<typeof rpcContract>();
-  const [switching, setSwitching] = useState(false);
-  const [, setVersion] = useState(0);
-
-  useEffect(() => {
-    const listener = () => setVersion((v) => v + 1);
-    threadInfoListeners.add(listener);
-    return () => {
-      threadInfoListeners.delete(listener);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (threadInfoStore.has(threadId)) return;
-    let active = true;
-    threadInfoStore.set(threadId, null);
-    void rpc
-      .call("threadAccount", { threadId })
-      .then((res) => {
-        if (!active) return;
-        threadInfoStore.set(threadId, res);
-        notifyThreadInfoListeners();
-      })
-      .catch(() => {
-        if (!active) return;
-        threadInfoStore.set(threadId, null);
-        notifyThreadInfoListeners();
-      });
-    return () => {
-      active = false;
-    };
-  }, [rpc, threadId]);
-
-  const info = threadInfoStore.get(threadId) ?? null;
-
-  const switchTo = useCallback(
-    async (accountId: string) => {
-      setSwitching(true);
-      try {
-        const updated = await rpc.call("switchThreadAccount", { threadId, accountId });
-        threadInfoStore.set(threadId, updated);
-        notifyThreadInfoListeners();
-      } catch {
-        // ignore
-      } finally {
-        setSwitching(false);
-      }
-    },
-    [rpc, threadId],
-  );
-
-  return { info, switching, switchTo };
-}
-
-function useThreadSegmentVisible({ threadId }: { threadId: string }): boolean {
-  const { info } = useThreadPoolAccount(threadId);
-  return Boolean(info && info.accounts.length >= 2);
-}
-
-function ThreadAccountSummary({
-  threadId,
-  onToggle,
-}: {
-  threadId: string;
-  onToggle: () => void;
-}) {
-  useLocale();
-  const { info } = useThreadPoolAccount(threadId);
-  if (!info || info.accounts.length < 2) return null;
-
-  const badgeText = info.accountLabel
-    ? displayLabel(info.accountLabel)
-    : info.accountId ?? t("unassignedThread");
-
-  return (
-    <button
-      type="button"
-      title={info.accountEmail ? `${t("threadBadgeTitle")}: ${info.accountEmail}` : t("threadBadgeTitle")}
-      onClick={onToggle}
-      className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-    >
-      <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-      <span className="max-w-[160px] truncate">{badgeText}</span>
-    </button>
-  );
-}
-
-function ThreadAccountDetails({
-  threadId,
-  isExpanded,
-  onToggle,
-}: {
-  threadId: string;
-  isExpanded: boolean;
-  onToggle: () => void;
-}) {
-  useLocale();
-  const { info, switching, switchTo } = useThreadPoolAccount(threadId);
-  if (!isExpanded || !info || info.accounts.length < 2) return null;
-
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 py-1.5 px-2 text-xs">
-      <span className="text-muted-foreground mr-1">{t("switchThreadTo")}</span>
-      {info.accounts.map((acc) => {
-        const active = acc.id === info.accountId;
-        return (
-          <button
-            key={acc.id}
-            type="button"
-            disabled={switching || active || !acc.enabled || acc.status === "signed_out"}
-            onClick={() => {
-              void switchTo(acc.id).then(() => onToggle());
-            }}
-            className={`rounded border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-50 ${
-              active ? "bg-muted font-medium text-foreground" : "text-muted-foreground"
-            }`}
-          >
-            {displayLabel(acc.label)}
-            {acc.email ? ` (${acc.email})` : ""}
-            {active ? " ✓" : ""}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 export default definePluginApp((app) => {
   app.slots.settingsSection({
     id: "claude-pool-accounts",
     title: t("sectionTitle", undefined, detectLocale()),
     description: t("sectionDescription", undefined, detectLocale()),
     component: ClaudePoolSettings,
-  });
-  app.slots.experimental_threadContextSegment({
-    id: "claude-pool-thread-account",
-    title: t("threadBadgeTitle", undefined, detectLocale()),
-    group: "claude-pool",
-    useVisible: useThreadSegmentVisible,
-    summary: ThreadAccountSummary,
-    details: ThreadAccountDetails,
   });
 });

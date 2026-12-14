@@ -9,7 +9,7 @@ Round-robin multi-account pool for BB's **built-in `claude-code` provider** — 
 - **No HTTP API proxy.** Every extra account signs in through official `claude auth login --claudeai` into its own isolated `CLAUDE_CONFIG_DIR` slot (`~/.claude-pool/accounts/<id>`), talking straight to Anthropic.
 - **Shared history, skills, settings, and MCP servers.** Every slot symlinks `~/.claude/projects`, `settings.json`, `CLAUDE.md`, `skills`, `plugins`, `hooks`, `agents`, `commands`, and `rules`, and mirrors `mcpServers` (never `oauthAccount`/`userID`) into `<slot>/.claude.json`.
 - **Automatic rate-limit failover.** When a turn fails with a rate limit, billing limit, or auth error, the pool puts that account on cooldown, re-pins the thread to the next healthy account, stops the old Claude process, and retries the turn on the same shared conversation transcript.
-- **Live Anthropic quotas & RU/EN UI.** Settings show live 5-hour, weekly, and per-model usage windows for every account on every connected BB machine, plus a thread-header pill on Claude Code chats to view or switch the thread's account.
+- **Live Anthropic quotas & RU/EN UI.** Settings show live 5-hour, weekly, and per-model usage windows for every account on every connected BB machine.
 
 ## CLI
 

@@ -53,10 +53,6 @@ const en = {
   newAccountPlaceholder: "Name for the new account (e.g. Claude Max #2)",
   addViaLink: "+ Add account via link",
   quotaLeft: "{pct}% left",
-  threadBadgeTitle: "Claude Code Pool account",
-  switchThreadTo: "Switch this chat to:",
-  unassignedThread: "Next in rotation",
-  switching: "Switching…",
 };
 
 export type I18nKey = keyof typeof en;
@@ -114,10 +110,6 @@ const ru: Record<I18nKey, string> = {
   newAccountPlaceholder: "Название нового аккаунта (например, Claude Max #2)",
   addViaLink: "+ Добавить аккаунт по ссылке",
   quotaLeft: "осталось {pct}%",
-  threadBadgeTitle: "Аккаунт Claude Code Pool",
-  switchThreadTo: "Переключить этот чат на:",
-  unassignedThread: "Следующий по очереди",
-  switching: "Переключаю…",
 };
 
 export type Locale = "en" | "ru";
