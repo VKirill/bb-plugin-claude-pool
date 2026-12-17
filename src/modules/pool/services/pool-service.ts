@@ -8,9 +8,11 @@ import {
   DEFAULT_SYSTEM_LABEL,
   isAccountEligible,
   nextAccountId,
+  normalizeAccountEmail,
   pickNextAccount,
   pruneThreadBindings,
   toAccountViews,
+  type EmailAccountPolicy,
   type PoolState,
   type StoredAccount,
 } from "../models/pool-types.ts";
@@ -101,15 +103,75 @@ export class ClaudePoolService {
     };
   }
 
+  private threadIdsForAccount(state: PoolState, accountId: string): string[] {
+    const ids: string[] = [];
+    for (const [threadId, binding] of Object.entries(state.threads)) {
+      if (binding.accountId === accountId) {
+        ids.push(threadId);
+      }
+    }
+    return ids;
+  }
+
+  private applyEmailPoliciesInState(
+    state: PoolState,
+    policies?: readonly EmailAccountPolicy[],
+  ): { changed: boolean; pausedAccountIds: string[] } {
+    if (!policies || policies.length === 0) {
+      return { changed: false, pausedAccountIds: [] };
+    }
+    const byEmail = new Map<string, EmailAccountPolicy>();
+    for (const policy of policies) {
+      const normalized = normalizeAccountEmail(policy.email);
+      if (!normalized) continue;
+      const existing = byEmail.get(normalized);
+      if (!existing || policy.updatedAt >= existing.updatedAt) {
+        byEmail.set(normalized, { ...policy, email: normalized });
+      }
+    }
+    if (byEmail.size === 0) {
+      return { changed: false, pausedAccountIds: [] };
+    }
+
+    let changed = false;
+    const pausedAccountIds: string[] = [];
+    for (const acc of state.accounts) {
+      const email = normalizeAccountEmail(acc.email);
+      if (!email) continue;
+      const policy = byEmail.get(email);
+      if (!policy) continue;
+      const currentAppliedAt = typeof acc.policyUpdatedAt === "number" ? acc.policyUpdatedAt : 0;
+      if (policy.updatedAt <= currentAppliedAt) continue;
+
+      acc.enabled = policy.enabled;
+      acc.policyUpdatedAt = policy.updatedAt;
+      acc.quotaExhaustedUntil = null;
+      acc.quotaError = policy.enabled ? null : (policy.reason ?? null);
+      if (!policy.enabled) {
+        pausedAccountIds.push(acc.id);
+      }
+      changed = true;
+    }
+
+    return { changed, pausedAccountIds };
+  }
+
   /**
    * Resolves which pooled account a `claude-code` thread should run on:
    * - Existing thread: stays pinned to its account while healthy (preserves prompt cache).
    * - New thread: takes the next healthy account in round-robin order and pins to it.
    * - `threadId === null` (model listing): peeks next healthy account without mutating bindings.
    */
-  async resolveThreadAccount(threadId: string | null): Promise<ResolvedThreadEnv> {
+  async resolveThreadAccount(
+    threadId: string | null,
+    emailPolicies?: readonly EmailAccountPolicy[],
+  ): Promise<ResolvedThreadEnv> {
     let state = this.store.load();
     state = await this.maybeAutoImportSystemAccount(state);
+    const applied = this.applyEmailPoliciesInState(state, emailPolicies);
+    if (applied.changed) {
+      this.store.save(state);
+    }
     if (state.accounts.length === 0) {
       return {
         accountId: null,
@@ -244,13 +306,15 @@ export class ClaudePoolService {
   }
 
   /**
-   * Marks the thread's current account on quota cooldown and switches the thread
-   * to the next healthy account in the pool.
+   * Marks the thread's current account on quota cooldown (or pauses it on auth/billing errors)
+   * and switches the thread to the next healthy account in the pool.
    */
   async failoverThread(opts: {
     threadId: string;
     reason: string;
     retryAtMs?: number | null;
+    pauseAccount?: boolean;
+    policyUpdatedAt?: number;
   }): Promise<FailoverResult> {
     const state = this.store.load();
     const nowMs = this.now();
@@ -258,15 +322,28 @@ export class ClaudePoolService {
     const binding = state.threads[opts.threadId];
     const currentId = binding?.accountId ?? null;
     const current = currentId ? state.accounts.find((a) => a.id === currentId) : null;
+    const pausedAccount = Boolean(current && opts.pauseAccount);
 
     if (current) {
-      const untilMs =
-        opts.retryAtMs && Number.isFinite(opts.retryAtMs) && opts.retryAtMs > nowMs
-          ? opts.retryAtMs
-          : nowMs + DEFAULT_COOLDOWN_MS;
-      current.quotaExhaustedUntil = new Date(untilMs).toISOString();
-      current.quotaError = opts.reason;
+      if (opts.pauseAccount) {
+        current.enabled = false;
+        current.quotaExhaustedUntil = null;
+        current.quotaError = opts.reason;
+        current.policyUpdatedAt = opts.policyUpdatedAt ?? nowMs;
+      } else {
+        const untilMs =
+          opts.retryAtMs && Number.isFinite(opts.retryAtMs) && opts.retryAtMs > nowMs
+            ? opts.retryAtMs
+            : nowMs + DEFAULT_COOLDOWN_MS;
+        current.quotaExhaustedUntil = new Date(untilMs).toISOString();
+        current.quotaError = opts.reason;
+      }
     }
+
+    const boundThreadIds =
+      current && pausedAccount
+        ? this.threadIdsForAccount(state, current.id).filter((id) => id !== opts.threadId)
+        : [];
 
     const next = pickNextAccount(state, { excludeId: current?.id, nowMs });
     if (!next || next.account.id === current?.id) {
@@ -274,6 +351,9 @@ export class ClaudePoolService {
       return {
         switched: false,
         previousAccountId: current?.id ?? null,
+        previousAccountEmail: current?.email ?? null,
+        pausedAccount,
+        boundThreadIds,
         nextAccountId: null,
         nextAccountLabel: null,
         reason: "No other healthy Claude account available for failover.",
@@ -296,6 +376,9 @@ export class ClaudePoolService {
     return {
       switched: true,
       previousAccountId: current?.id ?? null,
+      previousAccountEmail: current?.email ?? null,
+      pausedAccount,
+      boundThreadIds,
       nextAccountId: next.account.id,
       nextAccountLabel: next.account.label,
       reason: `Switched from ${current?.label ?? "previous account"} to ${next.account.label}: ${opts.reason}`,
@@ -421,6 +504,7 @@ export class ClaudePoolService {
           acc.quotaExhaustedUntil = null;
           acc.quotaError = null;
         } else if (
+          acc.enabled &&
           usage.quotas.length > 0 &&
           usage.quotas.every((q) => q.group !== "Claude" || (!q.locked && q.usedPct < 100))
         ) {
@@ -499,7 +583,17 @@ export class ClaudePoolService {
     if (!result.ok) {
       throw new Error(result.message);
     }
-    return this.checkAccounts(result.accountId);
+    await this.checkAccounts(result.accountId);
+    const state = this.store.load();
+    const acc = state.accounts.find((a) => a.id === result.accountId);
+    if (acc && acc.status === "signed_in") {
+      acc.enabled = true;
+      acc.quotaExhaustedUntil = null;
+      acc.quotaError = null;
+      acc.policyUpdatedAt = this.now();
+      this.store.save(state);
+    }
+    return this.buildStatus(state);
   }
 
   cancelLogin(opts: { sessionId?: string } = {}): HostStatus {
@@ -513,13 +607,24 @@ export class ClaudePoolService {
     label?: string;
     makeNext?: boolean;
     clearQuota?: boolean;
+    pauseReason?: string | null;
+    policyUpdatedAt?: number;
   }): HostStatus {
     const state = this.store.load();
     const index = state.accounts.findIndex((a) => a.id === opts.id);
     if (index < 0) throw new Error(`Account "${opts.id}" not found.`);
     const acc = state.accounts[index]!;
 
-    if (typeof opts.enabled === "boolean") acc.enabled = opts.enabled;
+    if (typeof opts.enabled === "boolean") {
+      acc.enabled = opts.enabled;
+      acc.policyUpdatedAt = opts.policyUpdatedAt ?? this.now();
+      acc.quotaExhaustedUntil = null;
+      if (opts.enabled) {
+        acc.quotaError = null;
+      } else if (opts.pauseReason !== undefined) {
+        acc.quotaError = opts.pauseReason;
+      }
+    }
     if (opts.label?.trim()) acc.label = opts.label.trim();
     if (opts.clearQuota) {
       acc.quotaExhaustedUntil = null;
@@ -531,6 +636,35 @@ export class ClaudePoolService {
 
     this.store.save(state);
     return this.buildStatus(state);
+  }
+
+  async applyEmailPolicies(policies: readonly EmailAccountPolicy[]): Promise<{
+    status: HostStatus;
+    pausedThreadIds: string[];
+  }> {
+    let state = this.store.load();
+    state = await this.maybeAutoImportSystemAccount(state);
+    const { changed, pausedAccountIds } = this.applyEmailPoliciesInState(state, policies);
+    if (changed) {
+      this.store.save(state);
+    }
+    const pausedThreadIds: string[] = [];
+    for (const accountId of pausedAccountIds) {
+      pausedThreadIds.push(...this.threadIdsForAccount(state, accountId));
+    }
+    return {
+      status: this.buildStatus(state),
+      pausedThreadIds,
+    };
+  }
+
+  listAccountThreads(id: string): { threadIds: string[]; email: string | null } {
+    const state = this.store.load();
+    const acc = state.accounts.find((a) => a.id === id);
+    return {
+      threadIds: this.threadIdsForAccount(state, id),
+      email: acc?.email ?? null,
+    };
   }
 
   async removeAccount(id: string): Promise<HostStatus> {

@@ -46,7 +46,9 @@ function AccountRowCard({
 
   const isSignedIn = account.status === "signed_in";
   const hasQuotaCooldown = Boolean(
-    account.quotaExhaustedUntil && Date.parse(account.quotaExhaustedUntil) > Date.now(),
+    account.enabled &&
+      account.quotaExhaustedUntil &&
+      Date.parse(account.quotaExhaustedUntil) > Date.now(),
   );
 
   return (
@@ -76,7 +78,7 @@ function AccountRowCard({
             {account.useSystemHome ? t("systemCli") : t("isolatedSlot")}
           </span>
           {!account.enabled ? (
-            <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+            <span className="rounded bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
               {t("paused")}
             </span>
           ) : null}
@@ -123,7 +125,11 @@ function AccountRowCard({
         </div>
       ) : null}
 
-      {hasQuotaCooldown && account.quotaError ? (
+      {!account.enabled && account.quotaError ? (
+        <div className="text-xs text-destructive">
+          {t("pausedAutomatically", { reason: account.quotaError })}
+        </div>
+      ) : hasQuotaCooldown && account.quotaError ? (
         <div className="text-xs text-destructive">
           {t("excludedTemporarily", { reason: account.quotaError })}
         </div>

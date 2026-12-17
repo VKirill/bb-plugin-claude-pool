@@ -24,6 +24,7 @@ export const SHARED_CLAUDE_ENTRIES = [
   "agents",
   "commands",
   "rules",
+  ".i-have-adhd-always",
 ] as const;
 
 export interface StoredAccount {
@@ -39,7 +40,21 @@ export interface StoredAccount {
   lastCheckedAt: string | null;
   quotaExhaustedUntil: string | null;
   quotaError: string | null;
+  policyUpdatedAt?: number | null;
   quotas: ClaudeQuotaBucket[];
+}
+
+export interface EmailAccountPolicy {
+  email: string;
+  enabled: boolean;
+  reason: string | null;
+  updatedAt: number;
+}
+
+export function normalizeAccountEmail(email: string | null | undefined): string | null {
+  if (typeof email !== "string") return null;
+  const trimmed = email.trim().toLowerCase();
+  return trimmed ? trimmed : null;
 }
 
 export interface StoredThreadBinding {
@@ -395,7 +410,9 @@ export function parseAnthropicUsage(payload: unknown): ParsedAnthropicUsage {
 }
 
 /**
- * Classifies whether a BB `turn.failed` event warrants failing over to another Claude account.
+ * Classifies whether a BB `turn.failed` event warrants failing over to another Claude account,
+ * and whether the failing account should be permanently paused (auth/billing/subscription)
+ * rather than put on a temporary 30-minute cooldown (rate limits).
  */
 export function classifyFailoverReason(input: {
   errorCategory?: string | null;
@@ -403,28 +420,44 @@ export function classifyFailoverReason(input: {
   providerCode?: string | null;
   rateLimitStatus?: string | null;
   rateLimitReachedReason?: string | null;
-}): { shouldFailover: boolean; reason: string; isAuthError: boolean } {
+}): { shouldFailover: boolean; shouldPause: boolean; reason: string; isAuthError: boolean } {
   const cat = input.errorCategory ?? "";
   const status = input.httpStatusCode ?? null;
   const rlStatus = input.rateLimitStatus ?? "";
+  const providerCode = (input.providerCode ?? "").trim();
+  const providerCodeLower = providerCode.toLowerCase();
 
   if (cat === "rate-limit" || status === 429 || rlStatus === "blocked") {
-    const detail = input.rateLimitReachedReason || input.providerCode || "rate limit";
-    return { shouldFailover: true, reason: `Claude quota limit (${detail})`, isAuthError: false };
+    const detail = input.rateLimitReachedReason || providerCode || "rate limit";
+    return {
+      shouldFailover: true,
+      shouldPause: false,
+      reason: `Claude quota limit (${detail})`,
+      isAuthError: false,
+    };
   }
   if (cat === "budget-exceeded" || cat === "billing") {
     return {
       shouldFailover: true,
-      reason: `Claude billing/budget limit (${input.providerCode ?? cat})`,
+      shouldPause: true,
+      reason: `Claude billing/subscription error (${providerCode || cat})`,
       isAuthError: false,
     };
   }
-  if (cat === "unauthorized" || status === 401) {
+  const isOauthForbidden =
+    status === 403 &&
+    (providerCodeLower.includes("oauth") ||
+      providerCodeLower.includes("billing") ||
+      providerCodeLower.includes("subscription") ||
+      providerCodeLower.includes("organization"));
+  if (cat === "unauthorized" || status === 401 || isOauthForbidden) {
+    const detail = providerCode || (status ? String(status) : "401");
     return {
       shouldFailover: true,
-      reason: `Claude authentication error (${input.providerCode ?? "401"})`,
+      shouldPause: true,
+      reason: `Claude subscription/auth error (${detail})`,
       isAuthError: true,
     };
   }
-  return { shouldFailover: false, reason: "", isAuthError: false };
+  return { shouldFailover: false, shouldPause: false, reason: "", isAuthError: false };
 }

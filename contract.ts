@@ -63,9 +63,20 @@ export const resolvedThreadEnvSchema = z.object({
 });
 export type ResolvedThreadEnv = z.infer<typeof resolvedThreadEnvSchema>;
 
+export const emailPolicySchema = z.object({
+  email: z.string().min(1),
+  enabled: z.boolean(),
+  reason: z.string().nullable(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type EmailPolicy = z.infer<typeof emailPolicySchema>;
+
 export const failoverResultSchema = z.object({
   switched: z.boolean(),
   previousAccountId: z.string().nullable(),
+  previousAccountEmail: z.string().nullable(),
+  pausedAccount: z.boolean(),
+  boundThreadIds: z.array(z.string()),
   nextAccountId: z.string().nullable(),
   nextAccountLabel: z.string().nullable(),
   reason: z.string(),
@@ -92,6 +103,7 @@ export const hostContract = defineRpcContract({
     input: z
       .object({
         threadId: z.string().nullable(),
+        emailPolicies: z.array(emailPolicySchema).optional(),
       })
       .strict(),
     output: resolvedThreadEnvSchema,
@@ -102,6 +114,8 @@ export const hostContract = defineRpcContract({
         threadId: z.string().min(1),
         reason: z.string(),
         retryAtMs: z.number().int().nullable().optional(),
+        pauseAccount: z.boolean().optional(),
+        policyUpdatedAt: z.number().int().nonnegative().optional(),
       })
       .strict(),
     output: failoverResultSchema,
@@ -163,9 +177,29 @@ export const hostContract = defineRpcContract({
         label: z.string().optional(),
         makeNext: z.boolean().optional(),
         clearQuota: z.boolean().optional(),
+        pauseReason: z.string().nullable().optional(),
+        policyUpdatedAt: z.number().int().nonnegative().optional(),
       })
       .strict(),
     output: hostStatusSchema,
+  },
+  applyEmailPolicies: {
+    input: z
+      .object({
+        policies: z.array(emailPolicySchema),
+      })
+      .strict(),
+    output: z.object({
+      status: hostStatusSchema,
+      pausedThreadIds: z.array(z.string()),
+    }),
+  },
+  listAccountThreads: {
+    input: z.object({ id: z.string().min(1) }).strict(),
+    output: z.object({
+      threadIds: z.array(z.string()),
+      email: z.string().nullable(),
+    }),
   },
   removeAccount: {
     input: z.object({ id: z.string().min(1) }).strict(),

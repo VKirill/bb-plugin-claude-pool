@@ -8,9 +8,16 @@ export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
     status: () => poolService.getStatus(),
-    resolveThreadAccount: ({ threadId }) => poolService.resolveThreadAccount(threadId),
-    failoverThread: ({ threadId, reason, retryAtMs }) =>
-      poolService.failoverThread({ threadId, reason, retryAtMs: retryAtMs ?? null }),
+    resolveThreadAccount: ({ threadId, emailPolicies }) =>
+      poolService.resolveThreadAccount(threadId, emailPolicies),
+    failoverThread: ({ threadId, reason, retryAtMs, pauseAccount, policyUpdatedAt }) =>
+      poolService.failoverThread({
+        threadId,
+        reason,
+        retryAtMs: retryAtMs ?? null,
+        pauseAccount,
+        policyUpdatedAt,
+      }),
     switchThreadAccount: ({ threadId, accountId }) =>
       poolService.switchThreadAccount(threadId, accountId),
     getThreadAccount: ({ threadId }) => poolService.getThreadAccount(threadId),
@@ -27,8 +34,10 @@ export default experimental_defineHostEntry({
       }),
     completeLogin: ({ sessionId, code }) => poolService.completeLogin({ sessionId, code }),
     cancelLogin: ({ sessionId }) => poolService.cancelLogin({ sessionId }),
-    updateAccount: ({ id, enabled, label, makeNext, clearQuota }) =>
-      poolService.updateAccount({ id, enabled, label, makeNext, clearQuota }),
+    updateAccount: ({ id, enabled, label, makeNext, clearQuota, pauseReason, policyUpdatedAt }) =>
+      poolService.updateAccount({ id, enabled, label, makeNext, clearQuota, pauseReason, policyUpdatedAt }),
+    applyEmailPolicies: ({ policies }) => poolService.applyEmailPolicies(policies),
+    listAccountThreads: ({ id }) => poolService.listAccountThreads(id),
     removeAccount: ({ id }) => poolService.removeAccount(id),
   },
   dispose: async () => {

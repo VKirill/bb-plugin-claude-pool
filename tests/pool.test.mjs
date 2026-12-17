@@ -140,11 +140,37 @@ test("parseAnthropicUsage parses limits[] format, model scopes, and exhaustion",
   assert.match(exhausted.exhaustedReason ?? "", /5h limit reached/);
 });
 
-test("classifyFailoverReason triggers only on quota, billing, and auth failures", () => {
-  assert.equal(classifyFailoverReason({ errorCategory: "rate-limit" }).shouldFailover, true);
-  assert.equal(classifyFailoverReason({ httpStatusCode: 429 }).shouldFailover, true);
-  assert.equal(classifyFailoverReason({ rateLimitStatus: "blocked" }).shouldFailover, true);
-  assert.equal(classifyFailoverReason({ errorCategory: "unauthorized" }).isAuthError, true);
+test("classifyFailoverReason distinguishes temporary rate limits from auto-pause auth/billing errors", () => {
+  const rl = classifyFailoverReason({ errorCategory: "rate-limit" });
+  assert.equal(rl.shouldFailover, true);
+  assert.equal(rl.shouldPause, false);
+
+  const r429 = classifyFailoverReason({ httpStatusCode: 429 });
+  assert.equal(r429.shouldFailover, true);
+  assert.equal(r429.shouldPause, false);
+
+  const blocked = classifyFailoverReason({ rateLimitStatus: "blocked" });
+  assert.equal(blocked.shouldFailover, true);
+  assert.equal(blocked.shouldPause, false);
+
+  const billing = classifyFailoverReason({ errorCategory: "billing" });
+  assert.equal(billing.shouldFailover, true);
+  assert.equal(billing.shouldPause, true);
+
+  const unauth = classifyFailoverReason({ errorCategory: "unauthorized" });
+  assert.equal(unauth.shouldFailover, true);
+  assert.equal(unauth.shouldPause, true);
+  assert.equal(unauth.isAuthError, true);
+
+  const oauth403 = classifyFailoverReason({
+    errorCategory: "policy",
+    httpStatusCode: 403,
+    providerCode: "oauth_not_allowed_for_organization",
+  });
+  assert.equal(oauth403.shouldFailover, true);
+  assert.equal(oauth403.shouldPause, true);
+  assert.equal(oauth403.isAuthError, true);
+
   assert.equal(classifyFailoverReason({ errorCategory: "bad-request" }).shouldFailover, false);
   assert.equal(classifyFailoverReason({ errorCategory: "context-window-exceeded" }).shouldFailover, false);
 });
@@ -282,6 +308,156 @@ test("ClaudePoolService pins threads round-robin and fails over cleanly on quota
     const status = await service.getStatus();
     assert.equal(status.accounts.length, 2);
     assert.equal(status.totalAssignedThreads, 3);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("failoverThread with pauseAccount permanently pauses failing account and never expires after 30 minutes", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "claude-pool-autopause-"));
+  try {
+    const store = new PoolStore({ homeDir: tmpHome });
+    const state = createEmptyPoolState();
+    state.accounts = [
+      makeAccount({
+        id: "account-1",
+        label: "Primary",
+        useSystemHome: true,
+        configDir: store.systemClaudeDir,
+        email: "one@example.com",
+      }),
+      makeAccount({
+        id: "account-2",
+        label: "Secondary",
+        useSystemHome: false,
+        configDir: store.slotDir("account-2"),
+        email: "two@example.com",
+      }),
+    ];
+    store.save(state);
+
+    let nowMs = Date.parse("2026-12-17T12:00:00Z");
+    const service = new ClaudePoolService({
+      store,
+      credentials: new CredentialsService({ homeDir: tmpHome, platform: "linux", username: "tester" }),
+      now: () => nowMs,
+    });
+
+    // Assign thr_1 -> account-1, thr_2 -> account-2, thr_3 -> account-1, thr_4 -> account-2
+    assert.equal((await service.resolveThreadAccount("thr_1")).accountId, "account-1");
+    assert.equal((await service.resolveThreadAccount("thr_2")).accountId, "account-2");
+    assert.equal((await service.resolveThreadAccount("thr_3")).accountId, "account-1");
+    assert.equal((await service.resolveThreadAccount("thr_4")).accountId, "account-2");
+
+    // thr_2 hits a subscription/billing error -> auto-pause account-2
+    const fo = await service.failoverThread({
+      threadId: "thr_2",
+      reason: "Claude subscription/auth error (oauth_not_allowed_for_organization)",
+      pauseAccount: true,
+      policyUpdatedAt: nowMs,
+    });
+    assert.equal(fo.switched, true);
+    assert.equal(fo.pausedAccount, true);
+    assert.equal(fo.previousAccountId, "account-2");
+    assert.equal(fo.previousAccountEmail, "two@example.com");
+    assert.deepEqual(fo.boundThreadIds, ["thr_4"]);
+    assert.equal(fo.nextAccountId, "account-1");
+
+    // Even 3 hours later, account-2 stays paused and all new + previously pinned threads route to account-1
+    nowMs += 3 * 60 * 60 * 1000;
+    const status = await service.getStatus();
+    const acc2 = status.accounts.find((a) => a.id === "account-2");
+    assert.equal(acc2?.enabled, false);
+    assert.equal(acc2?.quotaExhaustedUntil, null);
+    assert.match(acc2?.quotaError ?? "", /oauth_not_allowed_for_organization/);
+
+    assert.equal((await service.resolveThreadAccount("thr_new")).accountId, "account-1");
+    assert.equal((await service.resolveThreadAccount("thr_4")).accountId, "account-1");
+
+    // Re-enabling manually clears the error and brings account-2 back into rotation
+    const resumed = service.updateAccount({ id: "account-2", enabled: true });
+    const acc2Resumed = resumed.accounts.find((a) => a.id === "account-2");
+    assert.equal(acc2Resumed?.enabled, true);
+    assert.equal(acc2Resumed?.quotaError, null);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("applyEmailPolicies and resolveThreadAccount sync pause state across hosts without overwriting newer toggles", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "claude-pool-sync-"));
+  try {
+    const store = new PoolStore({ homeDir: tmpHome });
+    const state = createEmptyPoolState();
+    state.accounts = [
+      makeAccount({
+        id: "account-1",
+        label: "Primary",
+        useSystemHome: true,
+        configDir: store.systemClaudeDir,
+        email: "Primary@Example.com",
+      }),
+      makeAccount({
+        id: "account-2",
+        label: "Secondary",
+        useSystemHome: false,
+        configDir: store.slotDir("account-2"),
+        email: "Two@Example.com",
+      }),
+    ];
+    store.save(state);
+
+    const service = new ClaudePoolService({
+      store,
+      credentials: new CredentialsService({ homeDir: tmpHome, platform: "linux", username: "tester" }),
+      now: () => 2000,
+    });
+
+    // Pin thr_1 -> account-1, thr_2 -> account-2
+    assert.equal((await service.resolveThreadAccount("thr_1")).accountId, "account-1");
+    assert.equal((await service.resolveThreadAccount("thr_2")).accountId, "account-2");
+    assert.deepEqual(service.listAccountThreads("account-2"), {
+      threadIds: ["thr_2"],
+      email: "Two@Example.com",
+    });
+
+    // Sync pause policy from another host (case-insensitive email match)
+    const synced = await service.applyEmailPolicies([
+      {
+        email: "two@example.com",
+        enabled: false,
+        reason: "Claude billing/subscription error (billing)",
+        updatedAt: 1500,
+      },
+    ]);
+    assert.deepEqual(synced.pausedThreadIds, ["thr_2"]);
+    assert.equal(synced.status.accounts.find((a) => a.id === "account-2")?.enabled, false);
+
+    // Offline host catching up via resolveThreadAccount with an older policy must NOT overwrite newer toggle
+    service.updateAccount({ id: "account-2", enabled: true, makeNext: true, policyUpdatedAt: 2500 });
+    const resolved = await service.resolveThreadAccount("thr_3", [
+      {
+        email: "two@example.com",
+        enabled: false,
+        reason: "stale pause",
+        updatedAt: 1500,
+      },
+    ]);
+    assert.equal(resolved.accountId, "account-2");
+    assert.equal((await service.getStatus()).accounts.find((a) => a.id === "account-2")?.enabled, true);
+
+    // Newer policy sent via resolveThreadAccount pauses immediately even when account-2 is next
+    service.updateAccount({ id: "account-2", makeNext: true });
+    const resolvedAfterNewPause = await service.resolveThreadAccount("thr_4", [
+      {
+        email: "two@example.com",
+        enabled: false,
+        reason: null,
+        updatedAt: 3000,
+      },
+    ]);
+    assert.equal(resolvedAfterNewPause.accountId, "account-1");
+    assert.equal((await service.getStatus()).accounts.find((a) => a.id === "account-2")?.enabled, false);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
